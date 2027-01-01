@@ -1,28 +1,39 @@
 /**
- * AegisSight — Interactive Command Controller
- * Manages Multimodal Canvas Rendering, Mic Audio Capture, 1-Click Live Demo Mode,
- * Live Gemini API Execution, Tactical Map Animation, and ICS-201 Export.
+ * AegisSight — Live Multimodal Command Controller
+ * Manages Real Cloudflare Workers AI (Llama 3.2 11B Vision + Llama 3.3 70B),
+ * Live Google Gemini 2.5 API, Interactive Leaflet Dark/Satellite Tactical Map,
+ * Live Webcam Capture, Drag-and-Drop Photo Upload, Live Mic Dictation, and ICS-201 Export.
  */
 
 (() => {
+  const SCENARIO_COORDS = {
+    flood: { name: "Sector 4B, Patna Floodplain, Bihar", lat: 25.5941, lng: 85.1376, radius_meters: 800 },
+    quake: { name: "Fatih District, Istanbul", lat: 41.0186, lng: 28.9497, radius_meters: 650 },
+    wildfire: { name: "Topanga Canyon WUI, Los Angeles", lat: 34.0900, lng: -118.6020, radius_meters: 1500 }
+  };
+
   const state = {
-    mode: "demo", // "demo" | "live"
+    mode: "demo", // "demo" = Free Live Cloudflare Workers AI | "live" = Live Google Gemini API
     scenarioId: "flood",
     showBoxes: true,
     triageCompleted: false,
-    customImage: null, // HTMLImageElement if user uploaded a photo
-    customImageMime: "image/png",
+    customImage: null,
+    customImageMime: "image/jpeg",
+    webcamStream: null,
     recordedAudioBase64: null,
     recordedAudioMime: "audio/webm",
     mediaRecorder: null,
+    speechRec: null,
     audioChunks: [],
     lastResult: null,
-    mapPulseFrame: 0,
-    mapAnimId: null,
-    running: false
+    running: false,
+    map: null,
+    mapLayerGroup: null,
+    darkTileLayer: null,
+    satTileLayer: null,
+    isSatellite: false
   };
 
-  // DOM refs
   const el = {
     btnModeDemo: document.getElementById("btnModeDemo"),
     btnModeLive: document.getElementById("btnModeLive"),
@@ -40,7 +51,11 @@
     btnExportPlan: document.getElementById("btnExportPlan"),
     btnRunTriage: document.getElementById("btnRunTriage"),
     scenarioPills: document.querySelectorAll(".scenario-pill"),
+    evidenceDropZone: document.getElementById("evidenceDropZone"),
     evidenceCanvas: document.getElementById("evidenceCanvas"),
+    webcamVideo: document.getElementById("webcamVideo"),
+    btnWebcam: document.getElementById("btnWebcam"),
+    btnSnapWebcam: document.getElementById("btnSnapWebcam"),
     evidenceMeta: document.getElementById("evidenceMeta"),
     evidenceBadge: document.getElementById("evidenceBadge"),
     scanBeam: document.getElementById("scanBeam"),
@@ -51,7 +66,8 @@
     waveformCanvas: document.getElementById("waveformCanvas"),
     audioTranscriptBox: document.getElementById("audioTranscriptBox"),
     inputFieldReport: document.getElementById("inputFieldReport"),
-    tacticalMapCanvas: document.getElementById("tacticalMapCanvas"),
+    btnMapLayer: document.getElementById("btnMapLayer"),
+    mapCoordsHud: document.getElementById("mapCoordsHud"),
     runLatencyBadge: document.getElementById("runLatencyBadge"),
     streamStatusTag: document.getElementById("streamStatusTag"),
     reasoningStream: document.getElementById("reasoningStream"),
@@ -92,10 +108,10 @@
   function updateApiStatusUI() {
     const key = getApiKey();
     if (key) {
-      el.apiKeyStatusLabel.textContent = `API Key: ••••${key.slice(-4)}`;
+      el.apiKeyStatusLabel.textContent = `Gemini Key: ••••${key.slice(-4)}`;
       el.inputApiKey.value = key;
     } else {
-      el.apiKeyStatusLabel.textContent = "API Key: Not Set";
+      el.apiKeyStatusLabel.textContent = "Gemini Key: Optional";
     }
   }
 
@@ -106,7 +122,146 @@
     if (mode === "live" && !getApiKey()) {
       el.apiConfigDrawer.classList.remove("hidden");
       el.apiVerifyMsg.textContent =
-        "Paste your Google AI Studio Gemini API key above, then click 'Save & Verify' to run live multimodal inference.";
+        "Paste your Google AI Studio Gemini API key above, or switch back to 'Live Edge AI (Free)' to run real Vision + 70B inference with zero key.";
+    }
+  }
+
+  function escapeHtml(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function initLeafletMap() {
+    if (typeof window.L === "undefined") return;
+    const mapEl = document.getElementById("tacticalMap");
+    if (!mapEl) return;
+
+    state.map = window.L.map(mapEl, {
+      center: [25.5941, 85.1376],
+      zoom: 5,
+      zoomControl: true,
+      attributionControl: false
+    });
+
+    state.darkTileLayer = window.L.tileLayer(
+      "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
+      { maxZoom: 19, subdomains: "abcd" }
+    );
+    state.satTileLayer = window.L.tileLayer(
+      "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+      { maxZoom: 18 }
+    );
+
+    state.darkTileLayer.addTo(state.map);
+    state.mapLayerGroup = window.L.layerGroup().addTo(state.map);
+  }
+
+  function toggleMapLayer() {
+    if (!state.map) return;
+    state.isSatellite = !state.isSatellite;
+    if (state.isSatellite) {
+      state.map.removeLayer(state.darkTileLayer);
+      state.satTileLayer.addTo(state.map);
+      el.btnMapLayer.textContent = "🗺️ Dark Map";
+      el.btnMapLayer.classList.add("active");
+    } else {
+      state.map.removeLayer(state.satTileLayer);
+      state.darkTileLayer.addTo(state.map);
+      el.btnMapLayer.textContent = "🛰️ Satellite";
+      el.btnMapLayer.classList.remove("active");
+    }
+  }
+
+  function updateLeafletMap(location, toolCalls = []) {
+    if (!state.map || !state.mapLayerGroup) return;
+    const fallback = SCENARIO_COORDS[state.scenarioId] || { name: "Incident Sector", lat: 26.8467, lng: 80.9462, radius_meters: 600 };
+    const lat = Number.isFinite(Number(location?.lat)) ? Number(location.lat) : fallback.lat;
+    const lng = Number.isFinite(Number(location?.lng)) ? Number(location.lng) : fallback.lng;
+    const radius = Math.max(150, Math.min(5000, Number(location?.radius_meters) || fallback.radius_meters));
+    const locName = location?.name || fallback.name;
+
+    state.mapLayerGroup.clearLayers();
+
+    const hazardCall = toolCalls.find((c) => c.name === "issue_hazard_alert")?.args;
+    const units = toolCalls.filter((c) => c.name === "dispatch_rescue_unit").map((c) => c.args);
+    const supplies = toolCalls.filter((c) => c.name === "log_supply_request").map((c) => c.args);
+
+    // Hazard Exclusion Radius Circle
+    window.L.circle([lat, lng], {
+      color: "#ef4444",
+      fillColor: "#ef4444",
+      fillOpacity: 0.18,
+      weight: 2,
+      dashArray: "6,5",
+      radius
+    }).addTo(state.mapLayerGroup);
+
+    // Epicenter Pulsing Pin
+    const epiIcon = window.L.divIcon({
+      className: "",
+      html: '<div class="aegis-pulse-pin"></div>',
+      iconSize: [16, 16],
+      iconAnchor: [8, 8]
+    });
+    const epiMarker = window.L.marker([lat, lng], { icon: epiIcon }).bindPopup(
+      `<strong>${escapeHtml(hazardCall?.hazard_type || "ACTIVE INCIDENT")}</strong><br/>` +
+      `${escapeHtml(locName)}<br/>` +
+      `<span style="color:#fca5a5">Exclusion: ${radius}m</span>`
+    );
+    epiMarker.addTo(state.mapLayerGroup);
+
+    // Dispatched Rescue Unit Staging Pins + Dashed Trajectories
+    const offsets = [
+      [0.018, -0.022],
+      [-0.016, 0.024],
+      [0.022, 0.019]
+    ];
+    units.forEach((u, idx) => {
+      const [dLat, dLng] = offsets[idx % offsets.length];
+      const uLat = lat + dLat;
+      const uLng = lng + dLng;
+
+      window.L.polyline([[uLat, uLng], [lat, lng]], {
+        color: "#38bdf8",
+        weight: 2.5,
+        dashArray: "6,6",
+        opacity: 0.9
+      }).addTo(state.mapLayerGroup);
+
+      const uIcon = window.L.divIcon({
+        className: "",
+        html: '<div class="aegis-unit-pin"></div>',
+        iconSize: [14, 14],
+        iconAnchor: [7, 7]
+      });
+      window.L.marker([uLat, uLng], { icon: uIcon })
+        .bindPopup(`<strong>${escapeHtml(u.unit_type || "Rescue Unit")}</strong><br/>Priority: ${escapeHtml(u.priority || "P1")}<br/>ETA: ${escapeHtml(String(u.eta_minutes || 6))} min`)
+        .addTo(state.mapLayerGroup);
+    });
+
+    // Supply Drop Zone Pin
+    if (supplies.length > 0) {
+      const s = supplies[0];
+      const dLat = lat - 0.011;
+      const dLng = lng - 0.014;
+      const dIcon = window.L.divIcon({
+        className: "",
+        html: '<div class="aegis-drop-pin"></div>',
+        iconSize: [13, 13],
+        iconAnchor: [6, 6]
+      });
+      window.L.marker([dLat, dLng], { icon: dIcon })
+        .bindPopup(`<strong>Supply Drop Zone</strong><br/>${escapeHtml(s.item || "Supply Pack")} (x${escapeHtml(String(s.quantity || 1))})<br/>${escapeHtml(s.drop_zone || "Staging")}`)
+        .addTo(state.mapLayerGroup);
+    }
+
+    state.map.flyTo([lat, lng], 13, { duration: 1.35 });
+    setTimeout(() => epiMarker.openPopup(), 950);
+    if (el.mapCoordsHud) {
+      el.mapCoordsHud.textContent = `GPS: ${lat.toFixed(4)}, ${lng.toFixed(4)} • ${locName.slice(0, 28)}`;
     }
   }
 
@@ -119,17 +274,15 @@
     const sc = window.AEGIS_SCENARIOS[state.scenarioId];
 
     if (state.customImage) {
-      // Letterbox-cover uploaded image
       const img = state.customImage;
       const scale = Math.max(w / img.width, h / img.height);
       const dw = img.width * scale;
       const dh = img.height * scale;
       ctx.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh);
-    } else {
+    } else if (sc) {
       sc.drawScene(ctx, w, h);
     }
 
-    // Subtle HUD crosshair & telemetry watermark
     ctx.strokeStyle = "rgba(56,189,248,0.22)";
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -139,18 +292,15 @@
     ctx.lineTo(w / 2, h / 2 + 14);
     ctx.stroke();
 
-    // Draw AI bounding boxes if triage completed and overlay is ON
-    if (state.triageCompleted && state.showBoxes && !state.customImage) {
+    if (state.triageCompleted && state.showBoxes && !state.customImage && sc) {
       sc.boxes.forEach((b) => {
         const bx = b.x * w;
         const by = b.y * h;
         const bw = b.w * w;
         const bh = b.h * h;
-
         ctx.strokeStyle = b.color;
         ctx.lineWidth = 2;
         ctx.strokeRect(bx, by, bw, bh);
-
         ctx.fillStyle = b.color;
         ctx.font = "bold 10.5px ui-monospace, Menlo, monospace";
         const tw = ctx.measureText(b.label).width + 10;
@@ -174,156 +324,92 @@
     for (let i = 0; i < bars; i++) {
       const amp = isLiveMic
         ? 0.25 + Math.random() * 0.7
-        : 0.15 + Math.abs(Math.sin(i * 0.42 + (state.scenarioId.length * 1.3))) * 0.72;
+        : 0.15 + Math.abs(Math.sin(i * 0.42 + state.scenarioId.length * 1.3)) * 0.72;
       const bh = amp * (h - 10);
       ctx.fillStyle = isLiveMic ? "#ef4444" : "#38bdf8";
       ctx.fillRect(i * gap + 1, (h - bh) / 2, Math.max(2, gap - 2.5), bh);
     }
   }
 
-  function drawTacticalMap(activeToolCount = 0) {
-    const ctx = el.tacticalMapCanvas.getContext("2d");
-    const w = el.tacticalMapCanvas.width;
-    const h = el.tacticalMapCanvas.height;
-    ctx.clearRect(0, 0, w, h);
+  function getCompressedCanvasJpegBase64() {
+    const tmp = document.createElement("canvas");
+    tmp.width = 512;
+    tmp.height = 288;
+    const tctx = tmp.getContext("2d");
+    tctx.drawImage(el.evidenceCanvas, 0, 0, tmp.width, tmp.height);
+    return tmp.toDataURL("image/jpeg", 0.78).split(",")[1];
+  }
 
-    // Tactical grid background
-    ctx.fillStyle = "#050912";
-    ctx.fillRect(0, 0, w, h);
+  function handleImageFile(file) {
+    if (!file || !file.type.startsWith("image/")) return;
+    stopWebcam();
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        state.customImage = img;
+        state.customImageMime = "image/jpeg";
+        state.triageCompleted = false;
+        el.evidenceMeta.textContent = `REAL PHOTO LOADED • ${file.name.toUpperCase().slice(0, 26)}`;
+        el.evidenceBadge.textContent = "VISION READY";
+        drawEvidenceCanvas();
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  }
 
-    ctx.strokeStyle = "rgba(56,189,248,0.09)";
-    ctx.lineWidth = 1;
-    for (let x = 0; x < w; x += 40) {
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, h);
-      ctx.stroke();
-    }
-    for (let y = 0; y < h; y += 40) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(w, y);
-      ctx.stroke();
-    }
-
-    // Sector coordinate labels
-    ctx.fillStyle = "rgba(148,163,184,0.35)";
-    ctx.font = "10px ui-monospace, Menlo, monospace";
-    ctx.fillText("GRID-NW", 10, 16);
-    ctx.fillText("GRID-NE", w - 58, 16);
-    ctx.fillText("GRID-SW", 10, h - 8);
-    ctx.fillText("GRID-SE", w - 58, h - 8);
-
-    const sc = window.AEGIS_SCENARIOS[state.scenarioId];
-    const ent = sc.mapEntities;
-    const pulse = (Math.sin(state.mapPulseFrame * 0.08) + 1) / 2;
-
-    if (!state.triageCompleted && activeToolCount === 0) {
-      ctx.fillStyle = "rgba(148,163,184,0.65)";
-      ctx.font = "12px ui-monospace, Menlo, monospace";
-      ctx.textAlign = "center";
-      ctx.fillText("AWAITING GEMINI DISPATCH TELEMETRY — CLICK 'RUN AUTONOMOUS TRIAGE'", w / 2, h / 2);
-      ctx.textAlign = "left";
+  async function toggleWebcam() {
+    if (state.webcamStream) {
+      stopWebcam();
       return;
     }
-
-    // Hazard zones (pulsing red circles)
-    ent.hazards.forEach((hz) => {
-      const cx = hz.x * w;
-      const cy = hz.y * h;
-      const r = hz.r + pulse * 8;
-      ctx.fillStyle = "rgba(239,68,68,0.16)";
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.strokeStyle = "rgba(239,68,68,0.8)";
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([5, 4]);
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      ctx.fillStyle = "#fca5a5";
-      ctx.font = "bold 10px ui-monospace, Menlo, monospace";
-      ctx.fillText(hz.label, cx - 36, cy + 4);
-    });
-
-    // Dispatch unit trajectories
-    if (activeToolCount >= 2 || state.triageCompleted) {
-      ent.units.forEach((u) => {
-        const fx = u.fromX * w;
-        const fy = u.fromY * h;
-        const tx = u.toX * w;
-        const ty = u.toY * h;
-
-        ctx.strokeStyle = "#38bdf8";
-        ctx.lineWidth = 2;
-        ctx.setLineDash([6, 4]);
-        ctx.beginPath();
-        ctx.moveTo(fx, fy);
-        ctx.lineTo(tx, ty);
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        // Animated moving unit marker
-        const prog = 0.25 + pulse * 0.55;
-        const mx = fx + (tx - fx) * prog;
-        const my = fy + (ty - fy) * prog;
-
-        ctx.fillStyle = "#38bdf8";
-        ctx.beginPath();
-        ctx.arc(mx, my, 5.5, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.fillStyle = "#e0f2fe";
-        ctx.font = "bold 10px ui-monospace, Menlo, monospace";
-        ctx.fillText(u.label, fx - 12, fy - 8);
-      });
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      el.evidenceMeta.textContent = "WEBCAM UNAVAILABLE — UPLOAD OR DROP A PHOTO";
+      return;
     }
-
-    // Victim / Triage markers
-    ent.victims.forEach((v) => {
-      const vx = v.x * w;
-      const vy = v.y * h;
-      ctx.fillStyle = "#f59e0b";
-      ctx.beginPath();
-      ctx.arc(vx, vy, 7, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = "#fef08a";
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(vx, vy, 11 + pulse * 5, 0, Math.PI * 2);
-      ctx.stroke();
-
-      ctx.fillStyle = "#fde68a";
-      ctx.font = "bold 10px ui-monospace, Menlo, monospace";
-      ctx.fillText(v.label, vx + 14, vy + 4);
-    });
-
-    // Supply Drop Zones
-    if (activeToolCount >= 4 || state.triageCompleted) {
-      ent.drops.forEach((d) => {
-        const dx = d.x * w;
-        const dy = d.y * h;
-        ctx.fillStyle = "#22c55e";
-        ctx.fillRect(dx - 5, dy - 5, 10, 10);
-        ctx.fillStyle = "#86efac";
-        ctx.font = "bold 10px ui-monospace, Menlo, monospace";
-        ctx.fillText(d.label, dx + 10, dy + 4);
-      });
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+      state.webcamStream = stream;
+      el.webcamVideo.srcObject = stream;
+      el.webcamVideo.classList.remove("hidden");
+      el.btnSnapWebcam.classList.remove("hidden");
+      el.btnWebcam.textContent = "✕ Close Cam";
+      el.evidenceMeta.textContent = "LIVE WEBCAM ACTIVE — CLICK 'SNAP' TO ANALYZE";
+      el.evidenceBadge.textContent = "LIVE CAM";
+    } catch (_err) {
+      el.evidenceMeta.textContent = "WEBCAM PERMISSION DENIED — DROP OR UPLOAD PHOTO";
     }
   }
 
-  function startMapLoop() {
-    if (state.mapAnimId) cancelAnimationFrame(state.mapAnimId);
-    const tick = () => {
-      state.mapPulseFrame++;
-      drawTacticalMap(state.lastResult?.toolCalls?.length || 0);
-      state.mapAnimId = requestAnimationFrame(tick);
+  function stopWebcam() {
+    if (state.webcamStream) {
+      state.webcamStream.getTracks().forEach((t) => t.stop());
+      state.webcamStream = null;
+    }
+    el.webcamVideo.srcObject = null;
+    el.webcamVideo.classList.add("hidden");
+    el.btnSnapWebcam.classList.add("hidden");
+    el.btnWebcam.textContent = "📷 Webcam";
+  }
+
+  function snapWebcamFrame() {
+    if (!state.webcamStream || !el.webcamVideo.videoWidth) return;
+    const w = el.evidenceCanvas.width;
+    const h = el.evidenceCanvas.height;
+    const ctx = el.evidenceCanvas.getContext("2d");
+    ctx.drawImage(el.webcamVideo, 0, 0, w, h);
+    const dataUrl = el.evidenceCanvas.toDataURL("image/jpeg", 0.85);
+    const img = new Image();
+    img.onload = () => {
+      state.customImage = img;
+      state.customImageMime = "image/jpeg";
+      stopWebcam();
+      el.evidenceMeta.textContent = "WEBCAM SNAP CAPTURED • READY FOR VISION AI";
+      el.evidenceBadge.textContent = "VISION READY";
+      drawEvidenceCanvas();
     };
-    tick();
+    img.src = dataUrl;
   }
 
   function resetOutputs() {
@@ -334,10 +420,10 @@
     el.runLatencyBadge.className = "tag tag-slate";
     el.streamStatusTag.textContent = "Standby";
     el.reasoningStream.textContent =
-      "Click 'Run Autonomous Triage' to fuse visual evidence, voice distress audio, and field telemetry into live Gemini function calls.";
+      'Drop ANY photo, snap a webcam frame, or type ANY emergency scenario — then click "Run Live AI Triage" to execute real Vision + 70B / Gemini 2.5 tool calls.';
     el.toolCountBadge.textContent = "0 calls";
     el.toolCallsList.innerHTML =
-      '<div class="empty-state">No tools executed yet. Ready to invoke <code>dispatch_rescue_unit</code>, <code>classify_triage_casualties</code>, <code>issue_hazard_alert</code>, and <code>log_supply_request</code>.</div>';
+      '<div class="empty-state">Ready to invoke <code>issue_hazard_alert</code>, <code>dispatch_rescue_unit</code>, <code>classify_triage_casualties</code>, and <code>log_supply_request</code> live from AI.</div>';
     el.severityPill.textContent = "SEV --/100";
     el.severityPill.className = "tag tag-slate";
     el.kpiSeverity.textContent = "--";
@@ -353,10 +439,11 @@
     el.valYellow.textContent = "0";
     el.valGreen.textContent = "0";
     el.triageInterventions.innerHTML = "";
-    el.broadcastEn.textContent = "Generated after triage analysis...";
+    el.broadcastEn.textContent = "Generated live after triage analysis...";
     el.broadcastLocal.textContent = "Generated in local citizen language for immediate cell broadcast...";
     el.supplyList.innerHTML = '<div class="empty-state">Awaiting logistics tool call...</div>';
-    el.evidenceBadge.textContent = "READY";
+    el.evidenceBadge.textContent = state.customImage ? "VISION READY" : "READY · DROP PHOTO";
+    if (state.mapLayerGroup) state.mapLayerGroup.clearLayers();
     drawEvidenceCanvas();
   }
 
@@ -364,17 +451,24 @@
     state.scenarioId = id;
     state.customImage = null;
     state.recordedAudioBase64 = null;
+    stopWebcam();
     const sc = window.AEGIS_SCENARIOS[id];
+    if (!sc) return;
 
     el.scenarioPills.forEach((p) => p.classList.toggle("active", p.dataset.scenario === id));
     el.evidenceMeta.textContent = sc.meta;
-    el.audioTranscriptBox.textContent = sc.transcript;
+    el.audioTranscriptBox.value = sc.transcript;
     el.inputFieldReport.value = sc.fieldReport;
     el.broadcastLocalLang.textContent = sc.localLangLabel;
-    el.audioStatus.textContent = "Preloaded SOS Clip";
+    el.audioStatus.textContent = "Editable SOS Transcript";
 
     drawWaveform(false);
     resetOutputs();
+    const coords = SCENARIO_COORDS[id];
+    if (coords && state.map) {
+      state.map.flyTo([coords.lat, coords.lng], 11, { duration: 1.0 });
+      if (el.mapCoordsHud) el.mapCoordsHud.textContent = `GPS: ${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)} • ${coords.name}`;
+    }
   }
 
   function renderToolCard(call) {
@@ -392,16 +486,16 @@
     card.innerHTML = `
       <div class="tool-card-head">
         <span class="tool-name">${escapeHtml(call.name)}()</span>
-        <span class="tag tag-green">EXECUTED</span>
+        <span class="tag tag-green">LIVE AI</span>
       </div>
       <div class="tool-args">${escapeHtml(JSON.stringify(call.args))}</div>
     `;
     return card;
   }
 
-  function applyToolCallsToDashboard(toolCalls, fallbackSeverity) {
-    let units = [];
-    let supplies = [];
+  function applyToolCallsToDashboard(toolCalls, fallbackSeverity, localLangLabel) {
+    const units = [];
+    const supplies = [];
     let triage = null;
     let alertObj = null;
 
@@ -412,19 +506,16 @@
       if (c.name === "issue_hazard_alert") alertObj = c.args;
     });
 
-    // Severity KPI
     const sev = fallbackSeverity || 90;
     el.severityPill.textContent = `SEV ${sev}/100`;
     el.severityPill.className = sev >= 85 ? "tag tag-red" : "tag tag-amber";
     el.kpiSeverity.textContent = `${sev}/100`;
     el.severityFill.style.width = `${Math.min(100, sev)}%`;
 
-    // Units KPI
     el.kpiUnits.textContent = String(units.length);
     const minEta = units.length ? Math.min(...units.map((u) => Number(u.eta_minutes) || 6)) : "--";
     el.kpiEtaSub.textContent = `Fastest ETA: ${minEta} min`;
 
-    // START Triage
     if (triage) {
       const r = Number(triage.red_immediate) || 0;
       const y = Number(triage.yellow_delayed) || 0;
@@ -448,13 +539,12 @@
       });
     }
 
-    // Broadcast
     if (alertObj) {
       el.broadcastEn.textContent = alertObj.broadcast_message_en || "";
       el.broadcastLocal.textContent = alertObj.broadcast_message_local || "";
+      if (localLangLabel) el.broadcastLocalLang.textContent = localLangLabel;
     }
 
-    // Supplies
     if (supplies.length) {
       el.supplyList.innerHTML = "";
       supplies.forEach((s) => {
@@ -469,171 +559,89 @@
     }
   }
 
-  function escapeHtml(str) {
-    return String(str)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
-  }
-
-  async function sleep(ms) {
-    return new Promise((resolve) => setTimeout(resolve, ms));
-  }
-
   async function runAutonomousTriage() {
     if (state.running) return;
-    const sc = window.AEGIS_SCENARIOS[state.scenarioId];
-
     if (state.mode === "live" && !getApiKey()) {
       el.apiConfigDrawer.classList.remove("hidden");
-      el.apiVerifyMsg.textContent = "Please enter and save a Gemini API Key first (or switch to 1-Click Live Demo).";
+      el.apiVerifyMsg.textContent = "Enter a Gemini API Key above, or click 'Live Edge AI (Free)' to run real Vision + 70B inference without a key.";
       return;
     }
 
     state.running = true;
     el.btnRunTriage.disabled = true;
     el.scanBeam.classList.remove("hidden");
-    el.evidenceBadge.textContent = state.mode === "live" ? "GEMINI VISION SCANNING..." : "DEMO SCANNING...";
-    el.runLatencyBadge.textContent = "RUNNING";
+    el.evidenceBadge.textContent = state.customImage ? "VISION AI SCANNING..." : "70B AI ANALYZING...";
+    el.runLatencyBadge.textContent = "LIVE AI RUNNING";
     el.runLatencyBadge.className = "tag tag-cyan";
-    el.streamStatusTag.textContent = state.mode === "live" ? `Calling ${getSelectedModel()}...` : "Streaming Demo Trace...";
-    el.reasoningStream.textContent = "";
+    el.streamStatusTag.textContent =
+      state.mode === "live"
+        ? `Calling Google ${getSelectedModel()}...`
+        : state.customImage
+        ? "Running Llama 3.2 11B Vision + Llama 3.3 70B on Cloudflare Edge..."
+        : "Running Llama 3.3 70B ICS-201 Synthesis on Cloudflare Edge...";
+    el.reasoningStream.textContent = "Connecting to real-time AI inference engine...";
     el.toolCallsList.innerHTML = "";
     el.toolCountBadge.textContent = "0 calls";
 
     try {
-      if (state.mode === "demo") {
-        // Call real live Cloudflare Workers Edge API (/api/triage) with deterministic fallback
-        const t0 = performance.now();
-        let edgeRes = null;
-        try {
-          edgeRes = await window.GeminiClient.runEdgeTriage({
-            scenarioId: state.scenarioId,
-            transcriptText: el.audioTranscriptBox.textContent,
-            fieldReport: el.inputFieldReport.value
-          });
-        } catch (_edgeErr) {
-          edgeRes = null;
-        }
-
-        const text = edgeRes?.reasoning || sc.demoReasoning;
-        const calls = edgeRes?.toolCalls?.length ? edgeRes.toolCalls : sc.demoToolCalls;
-        const severityVal = edgeRes?.severity || sc.severity;
-
-        const step = 18;
-        for (let i = 0; i < text.length; i += step) {
-          el.reasoningStream.textContent += text.slice(i, i + step);
-          el.reasoningStream.scrollTop = el.reasoningStream.scrollHeight;
-          await sleep(10);
-        }
-
-        const executed = [];
-        for (const call of calls) {
-          executed.push(call);
-          el.toolCallsList.appendChild(renderToolCard(call));
-          el.toolCountBadge.textContent = `${executed.length} calls`;
-          applyToolCallsToDashboard(executed, severityVal);
-          await sleep(180);
-        }
-
-        const elapsed = edgeRes?.roundTripMs || Math.round(performance.now() - t0);
-        state.lastResult = {
-          mode: edgeRes ? `Cloudflare Edge API (${edgeRes.colo || "EDGE"})` : "1-Click Live Demo",
-          model: edgeRes?.model || "gemini-2.5-flash (simulated)",
-          scenario: sc.title,
-          severity: severityVal,
-          latencyMs: elapsed,
-          reasoning: text,
-          toolCalls: calls
-        };
-        el.runLatencyBadge.textContent = edgeRes ? `EDGE ${edgeRes.colo || ""} • ${elapsed}ms` : `DEMO • ${(elapsed / 1000).toFixed(1)}s`;
-        el.runLatencyBadge.className = "tag tag-green";
-        el.streamStatusTag.textContent = edgeRes
-          ? `Live Cloudflare Edge (${edgeRes.colo || "EDGE"}) • Saving ICS-201 to KV...`
-          : "Demo Complete (Switch to Live Gemini API anytime)";
-      } else {
-        // LIVE GEMINI API CALL (via Cloudflare Workers Edge Proxy, fallback to direct)
-        // Capture current canvas as clean base64 PNG (without overlay boxes)
+      const hasRealPhoto = Boolean(state.customImage);
+      let imageBase64 = null;
+      if (hasRealPhoto || state.mode === "live") {
         state.triageCompleted = false;
         drawEvidenceCanvas();
-        const dataUrl = el.evidenceCanvas.toDataURL("image/png");
-        const imageBase64 = dataUrl.split(",")[1];
-
-        let res;
-        try {
-          res = await window.GeminiClient.runEdgeTriage({
-            apiKey: getApiKey(),
-            model: getSelectedModel(),
-            imageBase64,
-            imageMime: "image/png",
-            audioBase64: state.recordedAudioBase64,
-            audioMime: state.recordedAudioMime,
-            transcriptText: el.audioTranscriptBox.textContent,
-            fieldReport: el.inputFieldReport.value,
-            scenarioId: state.scenarioId
-          });
-        } catch (_proxyErr) {
-          res = await window.GeminiClient.runLiveTriage({
-            apiKey: getApiKey(),
-            model: getSelectedModel(),
-            imageBase64,
-            imageMime: "image/png",
-            audioBase64: state.recordedAudioBase64,
-            audioMime: state.recordedAudioMime,
-            transcriptText: el.audioTranscriptBox.textContent,
-            fieldReport: el.inputFieldReport.value
-          });
-        }
-
-        el.reasoningStream.textContent = res.reasoning;
-        if (res.toolCalls.length === 0) {
-          el.toolCallsList.innerHTML =
-            '<div class="empty-state">Model returned text analysis without tool calls. Try <code>gemini-2.5-flash</code> for parallel function calling.</div>';
-        } else {
-          res.toolCalls.forEach((c) => el.toolCallsList.appendChild(renderToolCard(c)));
-          el.toolCountBadge.textContent = `${res.toolCalls.length} calls`;
-          applyToolCallsToDashboard(res.toolCalls, sc.severity);
-        }
-
-        state.lastResult = {
-          mode: res.colo ? `Live Gemini API via Edge (${res.colo})` : "Live Gemini API",
-          model: res.model,
-          scenario: sc.title,
-          severity: sc.severity,
-          latencyMs: res.latencyMs,
-          reasoning: res.reasoning,
-          toolCalls: res.toolCalls,
-          usage: res.usage
-        };
-
-        el.runLatencyBadge.textContent = `LIVE • ${(res.latencyMs / 1000).toFixed(2)}s`;
-        el.runLatencyBadge.className = "tag tag-green";
-        el.streamStatusTag.textContent = `Verified Live • ${res.model}`;
+        imageBase64 = getCompressedCanvasJpegBase64();
       }
 
-      // Persist ICS-201 Incident Action Plan to Cloudflare KV
-      if (state.lastResult && window.GeminiClient?.saveIncident) {
-        window.GeminiClient.saveIncident(state.lastResult)
-          .then((saved) => {
-            if (saved?.id) {
-              state.lastResult.kvIncidentId = saved.id;
-              el.streamStatusTag.textContent = `KV Persisted • ${saved.id} (${saved.colo || "EDGE"})`;
-            }
-          })
-          .catch(() => {});
-      }
+      const transcriptText = (el.audioTranscriptBox.value || "").trim();
+      const fieldReport = (el.inputFieldReport.value || "").trim();
 
+      const res = await window.GeminiClient.runEdgeTriage({
+        apiKey: state.mode === "live" ? getApiKey() : "",
+        model: state.mode === "live" ? getSelectedModel() : "workers-ai",
+        imageBase64,
+        imageMime: "image/jpeg",
+        audioBase64: state.mode === "live" ? state.recordedAudioBase64 : null,
+        audioMime: state.recordedAudioMime,
+        transcriptText,
+        fieldReport,
+        scenarioId: state.scenarioId
+      });
+
+      const calls = res.toolCalls || [];
+      el.reasoningStream.textContent = res.reasoning || "Multimodal triage complete.";
+      el.toolCallsList.innerHTML = "";
+      calls.forEach((c) => el.toolCallsList.appendChild(renderToolCard(c)));
+      el.toolCountBadge.textContent = `${calls.length} calls`;
+
+      applyToolCallsToDashboard(calls, res.severity, res.local_language_label);
+      updateLeafletMap(res.location, calls);
+
+      const elapsed = res.roundTripMs || res.latencyMs || 0;
+      state.lastResult = {
+        engine: res.engine,
+        model: res.model,
+        colo: res.colo,
+        severity: res.severity,
+        location: res.location,
+        latencyMs: elapsed,
+        reasoning: res.reasoning,
+        toolCalls: calls,
+        kvIncidentId: res.kvIncidentId || null
+      };
+
+      el.runLatencyBadge.textContent = `${res.colo || "EDGE"} • ${(elapsed / 1000).toFixed(2)}s`;
+      el.runLatencyBadge.className = "tag tag-green";
+      el.streamStatusTag.textContent = `Live ${res.model} ${res.kvIncidentId ? "• KV " + res.kvIncidentId : ""}`;
       state.triageCompleted = true;
-      el.evidenceBadge.textContent = "TRIAGE LOCKED";
+      el.evidenceBadge.textContent = hasRealPhoto ? "VISION LOCKED" : "TRIAGE LOCKED";
       el.btnExportPlan.disabled = false;
       drawEvidenceCanvas();
     } catch (err) {
-      el.reasoningStream.textContent = `[ERROR] ${err.message}\n\nTip: Verify your Gemini API key has access to ${getSelectedModel()}, or click 'Discover Models' in the API Key drawer.`;
+      el.reasoningStream.textContent = `[LIVE AI ERROR] ${err.message}\n\nCheck your network connection or Gemini API key.`;
       el.runLatencyBadge.textContent = "ERROR";
       el.runLatencyBadge.className = "tag tag-red";
-      el.streamStatusTag.textContent = "Request failed";
-      el.evidenceBadge.textContent = "CHECK API KEY";
+      el.streamStatusTag.textContent = "Inference failed";
+      el.evidenceBadge.textContent = "RETRY";
     } finally {
       state.running = false;
       el.btnRunTriage.disabled = false;
@@ -644,7 +652,7 @@
   function exportICS201() {
     if (!state.lastResult) return;
     const payload = {
-      standard: "ICS-201 Incident Action Plan (AegisSight / Gemini API)",
+      standard: "ICS-201 Incident Action Plan (AegisSight Live AI)",
       generated_at: new Date().toISOString(),
       ...state.lastResult
     };
@@ -652,32 +660,72 @@
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `aegissight-ics201-${state.scenarioId}.json`;
+    a.download = `aegissight-ics201-${state.lastResult.kvIncidentId || "live"}.json`;
     a.click();
     URL.revokeObjectURL(url);
   }
 
   async function toggleMicRecording() {
-    if (state.mediaRecorder && state.mediaRecorder.state === "recording") {
-      state.mediaRecorder.stop();
+    if (state.speechRec || (state.mediaRecorder && state.mediaRecorder.state === "recording")) {
+      if (state.speechRec) {
+        try { state.speechRec.stop(); } catch (_e) { /* noop */ }
+        state.speechRec = null;
+      }
+      if (state.mediaRecorder && state.mediaRecorder.state === "recording") {
+        state.mediaRecorder.stop();
+      }
+      el.btnRecordAudio.classList.remove("recording");
+      el.btnRecordAudio.innerHTML = '<span class="rec-dot"></span> Live Mic';
+      drawWaveform(false);
       return;
+    }
+
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (SR) {
+      const rec = new SR();
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.lang = "en-IN";
+      rec.onstart = () => {
+        el.btnRecordAudio.classList.add("recording");
+        el.btnRecordAudio.textContent = "Stop Mic";
+        el.audioStatus.textContent = "Listening live (dictating into SOS box)...";
+        drawWaveform(true);
+      };
+      rec.onresult = (event) => {
+        let full = "";
+        for (let i = 0; i < event.results.length; i++) {
+          full += event.results[i][0].transcript;
+        }
+        el.audioTranscriptBox.value = full.trim();
+      };
+      rec.onerror = () => {
+        el.audioStatus.textContent = "Mic paused — type SOS directly above";
+      };
+      rec.onend = () => {
+        state.speechRec = null;
+        el.btnRecordAudio.classList.remove("recording");
+        el.btnRecordAudio.innerHTML = '<span class="rec-dot"></span> Live Mic';
+        el.audioStatus.textContent = "Voice SOS ready — click Run Live AI Triage";
+        drawWaveform(false);
+      };
+      try {
+        rec.start();
+        state.speechRec = rec;
+        return;
+      } catch (_e) { /* fallback to MediaRecorder below */ }
     }
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      el.audioStatus.textContent = "Mic unavailable in browser";
+      el.audioStatus.textContent = "Mic unavailable — type SOS directly above";
       return;
     }
-
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       state.audioChunks = [];
       const mr = new MediaRecorder(stream);
       state.mediaRecorder = mr;
-
-      mr.ondataavailable = (e) => {
-        if (e.data.size > 0) state.audioChunks.push(e.data);
-      };
-
+      mr.ondataavailable = (e) => { if (e.data.size > 0) state.audioChunks.push(e.data); };
       mr.onstop = () => {
         stream.getTracks().forEach((t) => t.stop());
         const blob = new Blob(state.audioChunks, { type: mr.mimeType || "audio/webm" });
@@ -685,30 +733,51 @@
         reader.onloadend = () => {
           state.recordedAudioBase64 = String(reader.result).split(",")[1];
           state.recordedAudioMime = blob.type || "audio/webm";
-          el.audioStatus.textContent = `Mic clip ready (${Math.round(blob.size / 1024)} KB)`;
-          el.audioTranscriptBox.textContent =
-            "[Live microphone audio attached — will be sent natively as inlineData audio to Gemini API]";
+          el.audioStatus.textContent = `Audio ready (${Math.round(blob.size / 1024)} KB)`;
           el.btnRecordAudio.classList.remove("recording");
-          el.btnRecordAudio.innerHTML = '<span class="rec-dot"></span> Record Mic';
+          el.btnRecordAudio.innerHTML = '<span class="rec-dot"></span> Live Mic';
           drawWaveform(false);
         };
         reader.readAsDataURL(blob);
       };
-
       mr.start();
       el.btnRecordAudio.classList.add("recording");
-      el.btnRecordAudio.textContent = "Stop Recording";
+      el.btnRecordAudio.textContent = "Stop Mic";
       el.audioStatus.textContent = "Recording live SOS...";
       drawWaveform(true);
-    } catch (e) {
+    } catch (_e) {
       el.audioStatus.textContent = "Mic permission denied";
     }
+  }
+
+  // Drag & Drop Photo Support
+  if (el.evidenceDropZone) {
+    ["dragenter", "dragover"].forEach((evt) => {
+      el.evidenceDropZone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        el.evidenceDropZone.classList.add("drag-over");
+      });
+    });
+    ["dragleave", "drop"].forEach((evt) => {
+      el.evidenceDropZone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        el.evidenceDropZone.classList.remove("drag-over");
+      });
+    });
+    el.evidenceDropZone.addEventListener("drop", (e) => {
+      const file = e.dataTransfer?.files?.[0];
+      if (file) handleImageFile(file);
+    });
   }
 
   // Event Bindings
   el.btnModeDemo.addEventListener("click", () => setMode("demo"));
   el.btnModeLive.addEventListener("click", () => setMode("live"));
   el.btnApiConfig.addEventListener("click", () => el.apiConfigDrawer.classList.toggle("hidden"));
+  el.btnMapLayer.addEventListener("click", toggleMapLayer);
+  el.btnWebcam.addEventListener("click", toggleWebcam);
+  el.btnSnapWebcam.addEventListener("click", snapWebcamFrame);
+  el.btnRecordAudio.addEventListener("click", toggleMicRecording);
 
   el.selectModel.addEventListener("change", () => {
     el.inputCustomModel.classList.toggle("hidden", el.selectModel.value !== "custom");
@@ -725,7 +794,7 @@
     el.apiVerifyMsg.textContent = "Verifying key against generativelanguage.googleapis.com...";
     try {
       const models = await window.GeminiClient.listAvailableModels(key);
-      el.apiVerifyMsg.textContent = `Verified! ${models.length} Gemini models accessible. Switched to Live Gemini API mode.`;
+      el.apiVerifyMsg.textContent = `Verified! ${models.length} Gemini models accessible. Switched to Live Gemini 2.5 API mode.`;
       setMode("live");
     } catch (err) {
       el.apiVerifyMsg.textContent = `Key saved, but verification returned: ${err.message}`;
@@ -736,7 +805,7 @@
     sessionStorage.removeItem("aegissight_gemini_key");
     el.inputApiKey.value = "";
     updateApiStatusUI();
-    el.apiVerifyMsg.textContent = "API key cleared from sessionStorage.";
+    el.apiVerifyMsg.textContent = "API key cleared. Switched to Free Live Edge AI mode.";
     setMode("demo");
   });
 
@@ -777,53 +846,38 @@
   el.btnToggleOverlay.addEventListener("click", () => {
     state.showBoxes = !state.showBoxes;
     el.btnToggleOverlay.classList.toggle("active", state.showBoxes);
-    el.btnToggleOverlay.textContent = `AI Boxes: ${state.showBoxes ? "ON" : "OFF"}`;
+    el.btnToggleOverlay.textContent = `Boxes: ${state.showBoxes ? "ON" : "OFF"}`;
     drawEvidenceCanvas();
   });
 
   el.inputImageUpload.addEventListener("change", (e) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        state.customImage = img;
-        state.customImageMime = file.type || "image/png";
-        el.evidenceMeta.textContent = `UPLOADED IMAGE • ${file.name.toUpperCase()}`;
-        drawEvidenceCanvas();
-      };
-      img.src = reader.result;
-    };
-    reader.readAsDataURL(file);
+    if (file) handleImageFile(file);
   });
-
-  el.btnRecordAudio.addEventListener("click", toggleMicRecording);
 
   el.btnCopyBroadcast.addEventListener("click", () => {
-    const txt = `[EN] ${el.broadcastEn.textContent}\n\n[LOCAL] ${el.broadcastLocal.textContent}`;
-    navigator.clipboard?.writeText(txt);
+    const txt = `ENGLISH:\n${el.broadcastEn.textContent}\n\nLOCAL:\n${el.broadcastLocal.textContent}`;
+    navigator.clipboard?.writeText(txt).catch(() => {});
     el.btnCopyBroadcast.textContent = "Copied!";
-    setTimeout(() => (el.btnCopyBroadcast.textContent = "Copy Alert"), 1500);
+    setTimeout(() => { el.btnCopyBroadcast.textContent = "Copy Alert"; }, 1400);
   });
 
-  async function initEdgeStatus() {
+  async function initEdgeHealth() {
     if (!el.edgeStatusBadge || !window.GeminiClient?.checkEdgeHealth) return;
     try {
       const h = await window.GeminiClient.checkEdgeHealth();
-      if (h?.ok) {
-        el.edgeStatusBadge.textContent = `Edge API Connected (${h.colo || "CF"})`;
+      if (h.ok) {
+        el.edgeStatusBadge.textContent = `Workers AI Live (${h.colo || "CF"})`;
         el.edgeStatusBadge.className = "tag tag-green";
       }
-    } catch (_err) {
-      el.edgeStatusBadge.textContent = "Edge API: Offline";
-      el.edgeStatusBadge.className = "tag tag-amber";
+    } catch (_e) {
+      el.edgeStatusBadge.textContent = "Edge AI: Offline";
+      el.edgeStatusBadge.className = "tag tag-red";
     }
   }
 
-  // Boot
+  initLeafletMap();
   updateApiStatusUI();
   loadScenario("flood");
-  startMapLoop();
-  initEdgeStatus();
+  initEdgeHealth();
 })();

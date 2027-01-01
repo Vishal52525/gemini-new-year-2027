@@ -3,8 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AegisSight — Gemini Multimodal Disaster &amp; Triage Command</title>
-  <meta name="description" content="Autonomous multimodal emergency triage and rescue dispatch powered by the Google Gemini API. Built for the Google DeepMind &amp; Cerebral Valley New Year Hackathon." />
+  <title>AegisSight — Live Multimodal Disaster Vision &amp; Tactical Dispatch</title>
+  <meta name="description" content="Autonomous multimodal emergency triage and rescue dispatch powered by Google Gemini 2.5 API &amp; Cloudflare Workers AI (Llama 3.2 11B Vision + Llama 3.3 70B) with live Leaflet satellite tactical mapping." />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -23,27 +24,27 @@
           </svg>
         </div>
         <div>
-          <div class="brand-title">AEGISSIGHT <span class="badge-pill">GEMINI API</span></div>
-          <div class="brand-sub">Multimodal Disaster Triage &amp; Autonomous Dispatch Command</div>
+          <div class="brand-title">AEGISSIGHT <span class="badge-pill">LIVE MULTIMODAL AI</span></div>
+          <div class="brand-sub">Vision + Voice + GPS Tactical Dispatch · Workers AI (Free) &amp; Google Gemini 2.5</div>
         </div>
       </div>
 
       <div class="topbar-controls">
-        <span id="edgeStatusBadge" class="tag tag-slate" title="Cloudflare Workers Live Edge API (aegissight-api.vishal-edge-2027.workers.dev)">Edge API: Connecting...</span>
+        <span id="edgeStatusBadge" class="tag tag-slate" title="Cloudflare Workers AI Live Edge API (aegissight-api.vishal-edge-2027.workers.dev)">Edge AI: Connecting...</span>
         <div class="mode-toggle" role="group" aria-label="Execution Mode">
-          <button id="btnModeDemo" class="mode-btn active" type="button">
-            <span class="dot dot-green"></span> 1-Click Live Demo
+          <button id="btnModeDemo" class="mode-btn active" type="button" title="Real Llama 3.2 11B Vision + Llama 3.3 70B on Cloudflare Workers AI — no API key needed">
+            <span class="dot dot-green"></span> Live Edge AI (Free)
           </button>
-          <button id="btnModeLive" class="mode-btn" type="button">
-            <span class="dot dot-blue"></span> Live Gemini API
+          <button id="btnModeLive" class="mode-btn" type="button" title="Native Google Gemini 2.5 Flash/Pro multimodal tool calling with your API key">
+            <span class="dot dot-blue"></span> Live Gemini 2.5 API
           </button>
         </div>
 
-        <button id="btnApiConfig" class="btn btn-ghost" type="button" title="Configure Gemini API Key &amp; Model">
+        <button id="btnApiConfig" class="btn btn-ghost" type="button" title="Optional: Configure Google Gemini API Key &amp; Model">
           <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8">
             <path d="M12.5 3.5a4 4 0 1 0 3.9 4.9L18 10l-1.5 1.5-1.2-1.2-1.3 1.3 1.2 1.2L13.7 14.3 12 12.6l-4.2 4.2a1.5 1.5 0 0 1-2.1-2.1L9.9 10.5A4 4 0 0 0 12.5 3.5z" />
           </svg>
-          <span id="apiKeyStatusLabel">API Key: Not Set</span>
+          <span id="apiKeyStatusLabel">Gemini Key: Optional</span>
         </button>
 
         <button id="btnExportPlan" class="btn btn-outline" type="button" disabled>
@@ -56,7 +57,7 @@
     <section id="apiConfigDrawer" class="api-drawer hidden" aria-label="Gemini API Configuration">
       <div class="api-drawer-grid">
         <div class="field-group">
-          <label for="inputApiKey">Google Gemini API Key <span class="muted">(stored in sessionStorage only — sent directly to generativelanguage.googleapis.com)</span></label>
+          <label for="inputApiKey">Google Gemini API Key <span class="muted">(optional — stored in sessionStorage only; leave blank to use free Live Cloudflare Workers AI)</span></label>
           <div class="input-row">
             <input id="inputApiKey" type="password" placeholder="AIzaSy..." autocomplete="off" />
             <button id="btnSaveKey" class="btn btn-primary" type="button">Save &amp; Verify</button>
@@ -64,7 +65,7 @@
           </div>
         </div>
         <div class="field-group">
-          <label for="selectModel">Gemini Model <span class="muted">(Multimodal + Tool Calling)</span></label>
+          <label for="selectModel">Gemini Model <span class="muted">(Multimodal + Native Tool Calling)</span></label>
           <div class="input-row">
             <select id="selectModel">
               <option value="gemini-2.5-flash" selected>gemini-2.5-flash (Recommended — Fast Multimodal + Tools)</option>
@@ -81,20 +82,20 @@
     </section>
 
     <!-- Scenario Selector Strip -->
-    <section class="scenario-strip" aria-label="Preloaded Emergency Scenarios">
-      <div class="scenario-strip-label">LIVE SCENARIOS:</div>
+    <section class="scenario-strip" aria-label="Live Emergency Presets or Custom Input">
+      <div class="scenario-strip-label">LIVE PRESETS (OR DROP PHOTO / TYPE CUSTOM):</div>
       <div class="scenario-pills">
         <button class="scenario-pill active" data-scenario="flood" type="button">
           <span class="sev-dot sev-red"></span>
-          <span>1. Monsoon Flash Flood (Sector 4B)</span>
+          <span>1. Monsoon Flash Flood (Patna)</span>
         </button>
         <button class="scenario-pill" data-scenario="quake" type="button">
           <span class="sev-dot sev-amber"></span>
-          <span>2. M6.4 Quake Collapse + Gas Leak</span>
+          <span>2. M6.4 Quake + Gas Leak (Istanbul)</span>
         </button>
         <button class="scenario-pill" data-scenario="wildfire" type="button">
           <span class="sev-dot sev-red"></span>
-          <span>3. Wildfire WUI &amp; School Bus Evacuation</span>
+          <span>3. Wildfire WUI Evacuation (Los Angeles)</span>
         </button>
       </div>
       <div class="scenario-actions">
@@ -102,97 +103,103 @@
           <svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor">
             <polygon points="5,3 17,10 5,17" />
           </svg>
-          Run Autonomous Triage
+          Run Live AI Triage
         </button>
       </div>
     </section>
 
     <!-- Main 3-Column Command Workspace -->
     <main class="command-grid">
-      <!-- COLUMN 1: Multimodal Field Inputs -->
+      <!-- COLUMN 1: Multimodal Field Inputs (Drag-and-Drop Photo + Live Webcam + Mic + Telemetry) -->
       <section class="panel panel-inputs">
         <div class="panel-header">
           <h2>1. Multimodal Field Feed</h2>
-          <span class="tag tag-cyan">VISION + AUDIO + TELEMETRY</span>
+          <span class="tag tag-cyan">VISION + MIC + TELEMETRY</span>
         </div>
 
-        <!-- Visual Evidence Canvas + Upload -->
-        <div class="evidence-frame">
+        <!-- Visual Evidence Canvas + Drag-and-Drop + Live Webcam -->
+        <div id="evidenceDropZone" class="evidence-frame">
           <div class="evidence-toolbar">
-            <span id="evidenceMeta" class="mono-sm">DRONE-04 • OPTICAL + THERMAL</span>
+            <span id="evidenceMeta" class="mono-sm">DRAG &amp; DROP ANY PHOTO OR USE WEBCAM</span>
             <div class="evidence-btns">
+              <button id="btnWebcam" class="mini-btn" type="button" title="Open live webcam to capture field photo for Vision AI">📷 Webcam</button>
+              <button id="btnSnapWebcam" class="mini-btn active hidden" type="button">📸 Snap</button>
               <label class="mini-btn" for="inputImageUpload">Upload Photo</label>
               <input id="inputImageUpload" type="file" accept="image/*" class="hidden" />
-              <button id="btnToggleOverlay" class="mini-btn active" type="button">AI Boxes: ON</button>
+              <button id="btnToggleOverlay" class="mini-btn active" type="button">Boxes: ON</button>
             </div>
           </div>
           <div class="canvas-wrap">
             <canvas id="evidenceCanvas" width="640" height="360"></canvas>
+            <video id="webcamVideo" class="webcam-video hidden" autoplay playsinline muted></video>
             <div id="scanBeam" class="scan-beam hidden"></div>
-            <div id="evidenceBadge" class="evidence-badge">READY</div>
+            <div id="evidenceBadge" class="evidence-badge">READY · DROP PHOTO</div>
           </div>
         </div>
 
-        <!-- Audio / Voice Distress Intake -->
+        <!-- Audio / Live Mic Distress Intake -->
         <div class="subcard">
           <div class="subcard-head">
-            <span class="subcard-title">Voice Distress / Radio Audio</span>
+            <span class="subcard-title">Voice Distress / Live Mic Dictation</span>
             <div class="audio-controls">
               <button id="btnRecordAudio" class="mini-btn" type="button">
-                <span class="rec-dot"></span> Record Mic
+                <span class="rec-dot"></span> Live Mic
               </button>
-              <span id="audioStatus" class="mono-xs muted">Preloaded SOS Clip</span>
+              <span id="audioStatus" class="mono-xs muted">Editable SOS Transcript</span>
             </div>
           </div>
-          <canvas id="waveformCanvas" width="420" height="44"></canvas>
-          <div id="audioTranscriptBox" class="transcript-box"></div>
+          <canvas id="waveformCanvas" width="420" height="40"></canvas>
+          <textarea id="audioTranscriptBox" class="transcript-box transcript-input" rows="3" placeholder="Speak via Live Mic or type any citizen SOS distress call in any language..."></textarea>
         </div>
 
         <!-- Field Report Text / Telemetry -->
         <div class="subcard">
           <div class="subcard-head">
-            <span class="subcard-title">Citizen / Responder Field Report</span>
-            <span class="mono-xs muted">Editable before dispatch</span>
+            <span class="subcard-title">Field Telemetry / Custom Incident Prompt</span>
+            <span class="mono-xs muted">Sent live to Vision + 70B AI</span>
           </div>
-          <textarea id="inputFieldReport" rows="4" spellcheck="false"></textarea>
+          <textarea id="inputFieldReport" rows="4" spellcheck="false" placeholder="Enter any city, GPS, hazard, or casualty report..."></textarea>
         </div>
       </section>
 
-      <!-- COLUMN 2: Live Tactical Sector Map & Gemini Reasoning + Tool Execution -->
+      <!-- COLUMN 2: Real Interactive Leaflet Tactical/Satellite Map & Live Reasoning + Tool Execution -->
       <section class="panel panel-center">
         <div class="panel-header">
-          <h2>2. Tactical Dispatch Map &amp; Tool-Call Stream</h2>
-          <span id="runLatencyBadge" class="tag tag-slate">IDLE</span>
-        </div>
-
-        <!-- Tactical Sector Map Canvas -->
-        <div class="map-wrap">
-          <canvas id="tacticalMapCanvas" width="640" height="300"></canvas>
-          <div class="map-legend">
-            <span><i class="leg-dot leg-hazard"></i> Hazard Zone</span>
-            <span><i class="leg-dot leg-rescue"></i> Dispatched Unit</span>
-            <span><i class="leg-dot leg-victim"></i> Trapped / Triage</span>
-            <span><i class="leg-dot leg-drop"></i> Supply Drop</span>
+          <h2>2. Live Tactical Map &amp; Tool-Call Stream</h2>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <button id="btnMapLayer" class="mini-btn" type="button" title="Toggle Dark Tactical / Satellite Imagery">🛰️ Satellite</button>
+            <span id="runLatencyBadge" class="tag tag-slate">IDLE</span>
           </div>
         </div>
 
-        <!-- Gemini Streaming Reasoning Console -->
+        <!-- REAL Interactive Leaflet + OpenStreetMap / Satellite Map -->
+        <div class="map-wrap">
+          <div id="tacticalMap" class="leaflet-tactical-map"></div>
+          <div class="map-legend">
+            <span id="mapCoordsHud" class="mono-xs" style="color:#38bdf8;">GPS: Ready</span>
+            <span><i class="leg-dot leg-hazard"></i> Hazard Radius</span>
+            <span><i class="leg-dot leg-rescue"></i> Unit Route</span>
+            <span><i class="leg-dot leg-drop"></i> Supply DZ</span>
+          </div>
+        </div>
+
+        <!-- Live Multimodal Reasoning Console -->
         <div class="subcard console-card">
           <div class="subcard-head">
-            <span class="subcard-title">Gemini Multimodal Reasoning Trace</span>
+            <span class="subcard-title">Live Multimodal AI Reasoning Trace</span>
             <span id="streamStatusTag" class="mono-xs muted">Standby</span>
           </div>
-          <pre id="reasoningStream" class="reasoning-pre">Click "Run Autonomous Triage" to fuse visual evidence, voice distress audio, and field telemetry into live Gemini function calls.</pre>
+          <pre id="reasoningStream" class="reasoning-pre">Drop ANY photo, snap a webcam frame, or type ANY emergency scenario — then click "Run Live AI Triage" to execute real Vision + 70B / Gemini 2.5 tool calls and plot live GPS rescue routes.</pre>
         </div>
 
-        <!-- Executed Gemini Function Calls -->
+        <!-- Executed Function Calls -->
         <div class="subcard">
           <div class="subcard-head">
-            <span class="subcard-title">Gemini Function Calls (Structured Tool Execution)</span>
+            <span class="subcard-title">Structured Emergency Tool Calls</span>
             <span id="toolCountBadge" class="tag tag-blue">0 calls</span>
           </div>
           <div id="toolCallsList" class="tool-calls-list">
-            <div class="empty-state">No tools executed yet. Ready to invoke <code>dispatch_rescue_unit</code>, <code>classify_triage_casualties</code>, <code>issue_hazard_alert</code>, and <code>log_supply_request</code>.</div>
+            <div class="empty-state">Ready to invoke <code>issue_hazard_alert</code>, <code>dispatch_rescue_unit</code>, <code>classify_triage_casualties</code>, and <code>log_supply_request</code> live from AI.</div>
           </div>
         </div>
       </section>
@@ -257,7 +264,7 @@
           </div>
           <div class="broadcast-block">
             <div class="broadcast-lang">ENGLISH (CAP / SMS)</div>
-            <p id="broadcastEn" class="broadcast-text muted">Generated after triage analysis...</p>
+            <p id="broadcastEn" class="broadcast-text muted">Generated live after triage analysis...</p>
           </div>
           <div class="broadcast-block">
             <div id="broadcastLocalLang" class="broadcast-lang">LOCAL LANGUAGE</div>
@@ -279,11 +286,12 @@
     </main>
 
     <footer class="footer">
-      <span><strong>AegisSight</strong> • Built for Google DeepMind &amp; Cerebral Valley — Build the Future with the Gemini API (New Year Virtual Hackathon 2027)</span>
-      <span class="muted">Live Cloudflare Workers Edge API (<code>aegissight-api.vishal-edge-2027.workers.dev</code>) + KV ICS-201 Store • Gemini API <code>v1beta</code> multimodal &amp; tool-calling</span>
+      <span><strong>AegisSight</strong> • Google DeepMind &amp; Cerebral Valley Gemini API Hackathon 2027</span>
+      <span class="muted">Live Cloudflare Workers AI (<code>Llama 3.2 11B Vision + Llama 3.3 70B</code>) + Google Gemini 2.5 API + KV ICS-201 Store</span>
     </footer>
   </div>
 
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script src="scenarios.js"></script>
   <script src="gemini-client.js"></script>
   <script src="app.js"></script>

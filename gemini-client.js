@@ -247,7 +247,7 @@ Respond with concise tactical reasoning AND the structured function calls.`
       body: JSON.stringify({
         apiKey: apiKey || undefined,
         model,
-        imageBase64: apiKey ? imageBase64 : undefined,
+        imageBase64: imageBase64 || undefined,
         mimeType: imageMime,
         audioBase64: apiKey ? audioBase64 : undefined,
         audioMime,
