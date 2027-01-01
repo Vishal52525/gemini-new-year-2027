@@ -6,6 +6,7 @@
 
 window.GeminiClient = (() => {
   const BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
+  const EDGE_API_URL = "https://aegissight-api.vishal-edge-2027.workers.dev";
 
   const EMERGENCY_TOOLS = [
     {
@@ -222,7 +223,73 @@ Respond with concise tactical reasoning AND the structured function calls.`
     };
   }
 
+  async function checkEdgeHealth() {
+    const res = await fetch(`${EDGE_API_URL}/health`);
+    if (!res.ok) throw new Error(`Edge API HTTP ${res.status}`);
+    return res.json();
+  }
+
+  async function runEdgeTriage({
+    apiKey = "",
+    model = "gemini-2.5-flash",
+    imageBase64 = null,
+    imageMime = "image/png",
+    audioBase64 = null,
+    audioMime = "audio/webm",
+    transcriptText = "",
+    fieldReport = "",
+    scenarioId = ""
+  }) {
+    const t0 = performance.now();
+    const res = await fetch(`${EDGE_API_URL}/api/triage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        apiKey: apiKey || undefined,
+        model,
+        imageBase64: apiKey ? imageBase64 : undefined,
+        mimeType: imageMime,
+        audioBase64: apiKey ? audioBase64 : undefined,
+        audioMime,
+        transcript: transcriptText,
+        telemetry: fieldReport,
+        scenarioId
+      })
+    });
+    const data = await res.json();
+    const roundTripMs = Math.round(performance.now() - t0);
+    if (!res.ok || !data.ok) {
+      throw new Error(data?.error || `Edge API Error (HTTP ${res.status})`);
+    }
+    return {
+      ...data,
+      latencyMs: data.latencyMs || roundTripMs,
+      roundTripMs
+    };
+  }
+
+  async function saveIncident(payload) {
+    const res = await fetch(`${EDGE_API_URL}/api/incidents`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok) throw new Error(`KV Save HTTP ${res.status}`);
+    return res.json();
+  }
+
+  async function listIncidents() {
+    const res = await fetch(`${EDGE_API_URL}/api/incidents`);
+    if (!res.ok) throw new Error(`KV List HTTP ${res.status}`);
+    return res.json();
+  }
+
   return {
+    EDGE_API_URL,
+    checkEdgeHealth,
+    runEdgeTriage,
+    saveIncident,
+    listIncidents,
     listAvailableModels,
     runLiveTriage
   };

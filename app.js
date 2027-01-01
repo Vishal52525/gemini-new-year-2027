@@ -26,6 +26,7 @@
   const el = {
     btnModeDemo: document.getElementById("btnModeDemo"),
     btnModeLive: document.getElementById("btnModeLive"),
+    edgeStatusBadge: document.getElementById("edgeStatusBadge"),
     btnApiConfig: document.getElementById("btnApiConfig"),
     apiKeyStatusLabel: document.getElementById("apiKeyStatusLabel"),
     apiConfigDrawer: document.getElementById("apiConfigDrawer"),
@@ -503,55 +504,87 @@
 
     try {
       if (state.mode === "demo") {
-        // Realistic streamed reasoning + sequential tool calls
+        // Call real live Cloudflare Workers Edge API (/api/triage) with deterministic fallback
         const t0 = performance.now();
-        const text = sc.demoReasoning;
-        const step = 14;
+        let edgeRes = null;
+        try {
+          edgeRes = await window.GeminiClient.runEdgeTriage({
+            scenarioId: state.scenarioId,
+            transcriptText: el.audioTranscriptBox.textContent,
+            fieldReport: el.inputFieldReport.value
+          });
+        } catch (_edgeErr) {
+          edgeRes = null;
+        }
+
+        const text = edgeRes?.reasoning || sc.demoReasoning;
+        const calls = edgeRes?.toolCalls?.length ? edgeRes.toolCalls : sc.demoToolCalls;
+        const severityVal = edgeRes?.severity || sc.severity;
+
+        const step = 18;
         for (let i = 0; i < text.length; i += step) {
           el.reasoningStream.textContent += text.slice(i, i + step);
           el.reasoningStream.scrollTop = el.reasoningStream.scrollHeight;
-          await sleep(14);
+          await sleep(10);
         }
 
         const executed = [];
-        for (const call of sc.demoToolCalls) {
+        for (const call of calls) {
           executed.push(call);
           el.toolCallsList.appendChild(renderToolCard(call));
           el.toolCountBadge.textContent = `${executed.length} calls`;
-          applyToolCallsToDashboard(executed, sc.severity);
-          await sleep(220);
+          applyToolCallsToDashboard(executed, severityVal);
+          await sleep(180);
         }
 
-        const elapsed = Math.round(performance.now() - t0);
+        const elapsed = edgeRes?.roundTripMs || Math.round(performance.now() - t0);
         state.lastResult = {
-          mode: "1-Click Live Demo",
-          model: "gemini-2.5-flash (simulated)",
+          mode: edgeRes ? `Cloudflare Edge API (${edgeRes.colo || "EDGE"})` : "1-Click Live Demo",
+          model: edgeRes?.model || "gemini-2.5-flash (simulated)",
           scenario: sc.title,
+          severity: severityVal,
           latencyMs: elapsed,
-          reasoning: sc.demoReasoning,
-          toolCalls: sc.demoToolCalls
+          reasoning: text,
+          toolCalls: calls
         };
-        el.runLatencyBadge.textContent = `DEMO • ${(elapsed / 1000).toFixed(1)}s`;
+        el.runLatencyBadge.textContent = edgeRes ? `EDGE ${edgeRes.colo || ""} • ${elapsed}ms` : `DEMO • ${(elapsed / 1000).toFixed(1)}s`;
         el.runLatencyBadge.className = "tag tag-green";
-        el.streamStatusTag.textContent = "Demo Complete (Switch to Live Gemini API anytime)";
+        el.streamStatusTag.textContent = edgeRes
+          ? `Live Cloudflare Edge (${edgeRes.colo || "EDGE"}) • Saving ICS-201 to KV...`
+          : "Demo Complete (Switch to Live Gemini API anytime)";
       } else {
-        // LIVE GEMINI API CALL
+        // LIVE GEMINI API CALL (via Cloudflare Workers Edge Proxy, fallback to direct)
         // Capture current canvas as clean base64 PNG (without overlay boxes)
         state.triageCompleted = false;
         drawEvidenceCanvas();
         const dataUrl = el.evidenceCanvas.toDataURL("image/png");
         const imageBase64 = dataUrl.split(",")[1];
 
-        const res = await window.GeminiClient.runLiveTriage({
-          apiKey: getApiKey(),
-          model: getSelectedModel(),
-          imageBase64,
-          imageMime: "image/png",
-          audioBase64: state.recordedAudioBase64,
-          audioMime: state.recordedAudioMime,
-          transcriptText: el.audioTranscriptBox.textContent,
-          fieldReport: el.inputFieldReport.value
-        });
+        let res;
+        try {
+          res = await window.GeminiClient.runEdgeTriage({
+            apiKey: getApiKey(),
+            model: getSelectedModel(),
+            imageBase64,
+            imageMime: "image/png",
+            audioBase64: state.recordedAudioBase64,
+            audioMime: state.recordedAudioMime,
+            transcriptText: el.audioTranscriptBox.textContent,
+            fieldReport: el.inputFieldReport.value,
+            scenarioId: state.scenarioId
+          });
+        } catch (_proxyErr) {
+          res = await window.GeminiClient.runLiveTriage({
+            apiKey: getApiKey(),
+            model: getSelectedModel(),
+            imageBase64,
+            imageMime: "image/png",
+            audioBase64: state.recordedAudioBase64,
+            audioMime: state.recordedAudioMime,
+            transcriptText: el.audioTranscriptBox.textContent,
+            fieldReport: el.inputFieldReport.value
+          });
+        }
 
         el.reasoningStream.textContent = res.reasoning;
         if (res.toolCalls.length === 0) {
@@ -564,9 +597,10 @@
         }
 
         state.lastResult = {
-          mode: "Live Gemini API",
+          mode: res.colo ? `Live Gemini API via Edge (${res.colo})` : "Live Gemini API",
           model: res.model,
           scenario: sc.title,
+          severity: sc.severity,
           latencyMs: res.latencyMs,
           reasoning: res.reasoning,
           toolCalls: res.toolCalls,
@@ -576,6 +610,18 @@
         el.runLatencyBadge.textContent = `LIVE • ${(res.latencyMs / 1000).toFixed(2)}s`;
         el.runLatencyBadge.className = "tag tag-green";
         el.streamStatusTag.textContent = `Verified Live • ${res.model}`;
+      }
+
+      // Persist ICS-201 Incident Action Plan to Cloudflare KV
+      if (state.lastResult && window.GeminiClient?.saveIncident) {
+        window.GeminiClient.saveIncident(state.lastResult)
+          .then((saved) => {
+            if (saved?.id) {
+              state.lastResult.kvIncidentId = saved.id;
+              el.streamStatusTag.textContent = `KV Persisted • ${saved.id} (${saved.colo || "EDGE"})`;
+            }
+          })
+          .catch(() => {});
       }
 
       state.triageCompleted = true;
@@ -761,8 +807,23 @@
     setTimeout(() => (el.btnCopyBroadcast.textContent = "Copy Alert"), 1500);
   });
 
+  async function initEdgeStatus() {
+    if (!el.edgeStatusBadge || !window.GeminiClient?.checkEdgeHealth) return;
+    try {
+      const h = await window.GeminiClient.checkEdgeHealth();
+      if (h?.ok) {
+        el.edgeStatusBadge.textContent = `Edge API Connected (${h.colo || "CF"})`;
+        el.edgeStatusBadge.className = "tag tag-green";
+      }
+    } catch (_err) {
+      el.edgeStatusBadge.textContent = "Edge API: Offline";
+      el.edgeStatusBadge.className = "tag tag-amber";
+    }
+  }
+
   // Boot
   updateApiStatusUI();
   loadScenario("flood");
   startMapLoop();
+  initEdgeStatus();
 })();

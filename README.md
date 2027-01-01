@@ -1,9 +1,10 @@
 # AegisSight — Autonomous Multimodal Disaster & Emergency Triage Command
 
 > **Built for Google DeepMind & Cerebral Valley — Build the Future with the Gemini API: New Year Virtual Hackathon 2027**  
-> **Live Demo (Zero-Setup):** [https://vishal52525.github.io/gemini-new-year-2027/](https://vishal52525.github.io/gemini-new-year-2027/)
+> **Live Demo (Zero-Setup):** [https://vishal52525.github.io/gemini-new-year-2027/](https://vishal52525.github.io/gemini-new-year-2027/)  
+> **Live Production Edge API (Cloudflare Workers + KV):** [https://aegissight-api.vishal-edge-2027.workers.dev/health](https://aegissight-api.vishal-edge-2027.workers.dev/health)
 
-![Zero Backend](https://img.shields.io/badge/Architecture-Zero--Backend%20Edge%20Web-0ea5e9)
+![Cloudflare Workers Edge](https://img.shields.io/badge/Backend-Cloudflare%20Workers%20%2B%20KV-f38020)
 ![Gemini API](https://img.shields.io/badge/Powered%20By-Google%20Gemini%20API%20v1beta-22c55e)
 ![License](https://img.shields.io/badge/License-MIT-slate)
 
@@ -11,7 +12,12 @@
 In the first critical hours after flash floods, earthquakes, or wildfires, emergency dispatchers are overwhelmed by **unstructured multimodal chaos**: blurry citizen photos, panicked multilingual voice recordings, and fragmented sensor readings. Manually fusing these streams into rescue dispatches, START medical triage counts, and bilingual citizen alerts costs precious minutes—and lives.
 
 ## The Solution: AegisSight
-**AegisSight** is a zero-backend, browser-native multimodal emergency command center powered directly by the **Google Gemini API (`generativelanguage.googleapis.com/v1beta`)**.
+**AegisSight** is an autonomous multimodal emergency command center backed by a **live Cloudflare Workers Edge API (`https://aegissight-api.vishal-edge-2027.workers.dev`)** with **Cloudflare KV (`AEGISSIGHT_KV`) ICS-201 persistence** and direct **Google Gemini API (`generativelanguage.googleapis.com/v1beta`)** multimodal tool calling.
+
+### Live Production Edge API Endpoints
+- `GET https://aegissight-api.vishal-edge-2027.workers.dev/health` — Live edge runtime health & colo status
+- `POST https://aegissight-api.vishal-edge-2027.workers.dev/api/triage` — Server-side Gemini multimodal proxy (with deterministic edge triage engine when no key is supplied)
+- `POST / GET https://aegissight-api.vishal-edge-2027.workers.dev/api/incidents` — Persistent ICS-201 Incident Action Plan store in Cloudflare KV (`AEGISSIGHT_KV`)
 
 In a single multimodal inference pass, AegisSight fuses:
 1. **Visual Evidence** (drone/satellite/uploaded field photo via `inlineData` PNG/JPEG)
